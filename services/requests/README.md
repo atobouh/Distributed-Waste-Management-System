@@ -21,6 +21,7 @@ Requests are created only by an authenticated operator (`field_agent`, `supervis
 | Docs: overview, design notes, Feature 30 reference; test keeping the lifecycle diagram in sync | done |
 | Schema + Alembic migration (`migrations/`), exactly as ADR-0004 specifies | done |
 | Store (`app/store.py`): idempotent create, one active request per location, CAS transition with audit row and outbox event in one transaction | done |
+| List (`GET /v1/api/requests`) for the SPF queue (Feature 41, #304): keyset paging, filters bound to the cursor, `updated_since` ordered by `updated_at` (migration `0002`) | done |
 | Integration tests against PostgreSQL: 20 concurrent assigns have one winner, 20 concurrent creates give one request, retries, atomicity, tenant isolation | done |
 | FastAPI endpoints, JWT verification and roles, Locations HTTP client, outbox relay | next |
 | Dockerfile, `/healthz`, Compose service block | next |

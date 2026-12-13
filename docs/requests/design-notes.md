@@ -154,6 +154,9 @@ Each rule maps to tests. *Unit* tests run anywhere. *Integration* tests run agai
 | A failed event insert rolls the state change back | `tests/integration/test_transition.py` | integration |
 | Another tenant's id → `404`, nothing changed | `tests/integration/test_transition.py` | integration |
 | Database down → `503` | `tests/integration/test_create.py` | integration |
+| Listing: a request leaving the filter between pages makes no other request be skipped (keyset, not offset) | `tests/integration/test_list.py` | integration |
+| Listing with `updated_since`: a request changed on an earlier page comes back with its new version | `tests/integration/test_list.py` | integration |
+| Listing: only the caller's tenant; a cursor only works with its own filters and cannot reach another tenant | `tests/integration/test_list.py` | integration |
 | `citizen` → `403` | — | HTTP layer (next), and the 30/TEST suite ([PR #226](https://github.com/sas-bergson/Distributed-Waste-Management-System/pull/226)) |
 
 To check that the race tests test something, remove `AND version = :expected_version` from `CAS_UPDATE_SQL` and run them: both fail, because several operators then "win".

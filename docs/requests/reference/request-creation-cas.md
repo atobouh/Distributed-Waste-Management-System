@@ -54,6 +54,8 @@ Module `services/requests/app/cas.py`:
 
 Module `services/requests/app/store.py` wraps them for the database. `RequestStore.transition(caller, request_id, expected_version, to_state, provider_id=..., reason=...)` runs the precheck, the CAS update, the audit row and the event in one transaction, and raises the errors above. A feature checks its own guard (provider capacity, creator-only cancel) and then calls it; it never writes its own `UPDATE`.
 
+`RequestStore.list_requests(caller, ListFilter(...), cursor)` serves `GET /v1/api/requests`. Migration `0002` adds the index `spf_requests_tenant_updated` on `(tenant_id, updated_at, id)` for the `updated_since` order; ADR-0004's tables are unchanged.
+
 Module `services/requests/app/transitions.py` holds `RequestState`, `ACTIVE_STATES`, `TERMINAL_STATES` and the `ALLOWED_TRANSITIONS` table.
 
 ## Data model
