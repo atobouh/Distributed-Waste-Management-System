@@ -3,6 +3,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![Capstone Project](https://img.shields.io/badge/Capstone-Distributed%20Systems%20%26%20Cloud-blue)]()
+![DWMS Architecture](docs/assets/images/dwms-architecture.png)
+**Documentation:** [Browse the docs](https://sas-bergson-distributed-waste-management-system.readthedocs.io/en/latest/) · [Documentation contribution policy](docs/CONTRIBUTING-docs.md)
 
 > A cloud‑native, microservices‑based platform that **geolocates waste in real time**, renders it on a **color‑coded map** encoding waste volume and road accessibility, and exposes a **cloud service to view, update, and dispatch SPF collection requests** from any device.
 

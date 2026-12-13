@@ -4,6 +4,8 @@ First off — thank you. This is a **capstone project built by students, for stu
 
 By participating, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md). Be generous with review comments and stingy with assumptions.
 
+For documentation changes, follow the [Documentation contribution policy](docs/CONTRIBUTING-docs.md).
+
 ---
 
 ## Table of Contents

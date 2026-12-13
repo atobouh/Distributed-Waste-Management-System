@@ -1,0 +1,5 @@
+# Docs build dependencies (versions as in the earlier docs portal scaffold, PR #30).
+mkdocs==1.6.1
+mkdocs-material==9.5.49
+# Renders OpenAPI files from docs/api/ inside a page.
+mkdocs-swagger-ui-tag==0.8.1
