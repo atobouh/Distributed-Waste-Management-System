@@ -51,6 +51,8 @@ Module `services/requests/app/cas.py`:
 | `cas_miss_error(request_id, current)` | Turns "0 rows updated" plus a re-read into `404` or `409` with `current`. |
 | `format_etag(version)` | Renders the `ETag` header value. |
 
+Module `services/requests/app/store.py` wraps them for the database. `RequestStore.transition(caller, request_id, expected_version, to_state, provider_id=..., reason=...)` runs the precheck, the CAS update, the audit row and the event in one transaction, and raises the errors above. A feature checks its own guard (provider capacity, creator-only cancel) and then calls it; it never writes its own `UPDATE`.
+
 Module `services/requests/app/transitions.py` holds `RequestState`, `ACTIVE_STATES`, `TERMINAL_STATES` and the `ALLOWED_TRANSITIONS` table.
 
 ## Data model
@@ -91,7 +93,7 @@ CREATE UNIQUE INDEX spf_requests_one_active_per_location
 
 ## Configuration
 
-The current slice is a library with no settings. The service will read the following variables (from ADR-0004) once its HTTP layer lands. Example values are fictional.
+The migration and the store read `REQUESTS_DATABASE_URL`. The other variables (from ADR-0004) are read once the HTTP layer lands. Example values are fictional.
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
@@ -140,7 +142,26 @@ ruff check . && ruff format --check .
 mypy app tests
 ```
 
-Expected result: all tests pass, and Ruff and mypy report no issues. Validate the contract and build these pages with:
+Expected result: the unit tests pass and the integration tests are reported as skipped; Ruff and mypy report no issues.
+
+To also run the integration tests (concurrency, idempotency, atomicity), point them at an empty, disposable PostgreSQL database (version 13 or later, which has `gen_random_uuid()` built in; the tests were run on 16). With Docker, for example:
+
+```bash
+docker run --rm -d --name requests-test-db -p 55432:5432 \
+  -e POSTGRES_USER=dwms -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=dwms_test postgres:16
+export REQUESTS_TEST_DATABASE_URL=postgresql+asyncpg://dwms@localhost:55432/dwms_test
+pytest -q
+docker stop requests-test-db
+```
+
+The tests drop and rebuild the `requests` schema with the real migration, so never point them at a database you care about. To apply the migration to a development database:
+
+```bash
+export REQUESTS_DATABASE_URL=postgresql+asyncpg://dwms:<PASSWORD>@localhost:5432/dwms
+alembic upgrade head      # alembic downgrade base removes the tables again
+```
+
+Validate the contract and build these pages with:
 
 ```bash
 pip install openapi-spec-validator && openapi-spec-validator docs/api/requests.yaml
@@ -149,7 +170,7 @@ pip install -r docs/requirements.txt && mkdocs build --strict
 
 ## Limits and known gaps
 
-- **Not yet a running service.** The CAS and lifecycle rules are implemented and tested. The FastAPI endpoints, JWT verification, the idempotency store and the Alembic migration come next, together with integration tests against PostgreSQL. Until then, `pip install -e .` installs a library, not a server.
+- **Not yet a running service.** The migration, idempotent creation and the CAS transition are implemented and tested against PostgreSQL. The FastAPI endpoints, JWT verification and role checks, the Locations HTTP client and the outbox relay come next. Until then, `pip install -e .` installs a library, not a server.
 - **Open questions shared with other PRs:**
     - A request whose `X-Tenant-Id` header differs from the token: ADR-0004 says the header is ignored; the tenant-guard contract ([PR #264](https://github.com/sas-bergson/Distributed-Waste-Management-System/pull/264), rule G3) says `403 tenant_mismatch`.
     - Error-code casing: this service uses `UPPER_SNAKE`, the tenant guard `snake_case`.

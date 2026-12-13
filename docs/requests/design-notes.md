@@ -138,7 +138,7 @@ The service verifies the JWT itself, following ADR-0001 (zero trust: a request t
 
 ## How we know it holds
 
-Each rule maps to tests. Rules marked *unit* already run in CI. Those marked *integration* need the database and arrive with the service implementation.
+Each rule maps to tests. *Unit* tests run anywhere. *Integration* tests run against a real PostgreSQL built by the real migration (see the [reference](reference/request-creation-cas.md#run-and-test-locally)); they are skipped when no test database is configured.
 
 | Rule | Test | Level |
 |---|---|---|
@@ -146,6 +146,14 @@ Each rule maps to tests. Rules marked *unit* already run in CI. Those marked *in
 | This documentation's lifecycle diagram matches the code | `tests/test_docs_lifecycle.py` | unit |
 | The CAS statement guards id, tenant, state and version together | `tests/test_cas.py` | unit |
 | `If-Match`: missing → 428, malformed → 422, stale → 409 before the action | `tests/test_cas.py` | unit |
-| N concurrent `assign` calls with one `If-Match`: exactly one `200` | — | integration (next) |
-| Same key twice: one request; keyless retry: `409` with the first id | — | integration (next) |
-| Another tenant's id → `404`; `citizen` → `403` | — | integration (next), and the 30/TEST suite ([PR #226](https://github.com/sas-bergson/Distributed-Waste-Management-System/pull/226)) |
+| 20 concurrent `assign` calls with one `If-Match`: exactly one wins, one audit row and one event for version 2 | `tests/integration/test_transition.py` | integration |
+| The `WHERE` clause holds even after the precheck passed (a held row lock makes the race deterministic) | `tests/integration/test_transition.py` | integration |
+| 20 agents create for one site at once: one request, 19 × `409` naming it | `tests/integration/test_create.py` | integration |
+| Same key twice: one request; same key, other body: `422`; keyless retry: `409` with the first id | `tests/integration/test_create.py` | integration |
+| Locations down: nothing stored, key released, same key succeeds later | `tests/integration/test_create.py` | integration |
+| A failed event insert rolls the state change back | `tests/integration/test_transition.py` | integration |
+| Another tenant's id → `404`, nothing changed | `tests/integration/test_transition.py` | integration |
+| Database down → `503` | `tests/integration/test_create.py` | integration |
+| `citizen` → `403` | — | HTTP layer (next), and the 30/TEST suite ([PR #226](https://github.com/sas-bergson/Distributed-Waste-Management-System/pull/226)) |
+
+To check that the race tests test something, remove `AND version = :expected_version` from `CAS_UPDATE_SQL` and run them: both fail, because several operators then "win".

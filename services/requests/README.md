@@ -19,9 +19,10 @@ Requests are created only by an authenticated operator (`field_agent`, `supervis
 | Transition table (`app/transitions.py`) | done |
 | CAS helpers: ADR statement, `If-Match` parsing, ordered precheck, CAS-miss mapping (`app/cas.py`) | done |
 | Docs: overview, design notes, Feature 30 reference; test keeping the lifecycle diagram in sync | done |
-| Schema + Alembic migration (partial unique index for one active request per location) | next |
-| FastAPI endpoints, JWT verification, idempotency-key store, outbox | next |
-| Integration tests against PostgreSQL (concurrent assign, retries, tenant isolation) | next |
+| Schema + Alembic migration (`migrations/`), exactly as ADR-0004 specifies | done |
+| Store (`app/store.py`): idempotent create, one active request per location, CAS transition with audit row and outbox event in one transaction | done |
+| Integration tests against PostgreSQL: 20 concurrent assigns have one winner, 20 concurrent creates give one request, retries, atomicity, tenant isolation | done |
+| FastAPI endpoints, JWT verification and roles, Locations HTTP client, outbox relay | next |
 | Dockerfile, `/healthz`, Compose service block | next |
 
 ## Run the checks
@@ -32,5 +33,7 @@ python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 pytest -q
 ruff check . && ruff format --check .
-mypy app tests
+mypy app tests migrations
 ```
+
+The integration tests need a disposable PostgreSQL; without `REQUESTS_TEST_DATABASE_URL` they are skipped. See [Run and test locally](../../docs/requests/reference/request-creation-cas.md#run-and-test-locally).
