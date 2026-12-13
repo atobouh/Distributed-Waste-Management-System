@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DWMS SPF Request Service
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Feature 30 (Request creation + CAS), Objective 3.
 
@@ -11,12 +11,23 @@ info:
     Authentication follows ADR-0001: the service verifies the Bearer JWT
     itself and takes `tenant_id` and `sub` only from the verified token.
 
+    Roles (the `role` claim): `field_agent`, `supervisor` and `admin` may
+    create and read requests in their own tenant; `citizen` may not (403).
+
+    Every authenticated endpoint can also return `401 UNAUTHORIZED`,
+    `403 FORBIDDEN` and `503 SERVICE_UNAVAILABLE` (database unreachable;
+    nothing was changed, retry with backoff). Requests favours consistency
+    over availability: it refuses rather than guess.
+
     Transition endpoints (assign, start, collect, cancel, reject) belong to
-    Features 31, 33 and 34 and will be added by them, reusing the CAS rules
+    Features 31, 33 and 34 and are added by them as
+    `POST /v1/api/requests/{request_id}/{action}`, reusing the CAS rules
     described under `If-Match` below.
 servers:
   - url: http://localhost:8080
     description: Local API gateway
+  - url: http://localhost:8003
+    description: Requests service directly (development)
 security:
   - bearerAuth: []
 tags:
@@ -46,7 +57,8 @@ paths:
         '201':
           description: |
             Created. A retry with the same `X-Idempotency-Key` and body
-            receives this same stored response, unchanged.
+            receives the stored outcome unchanged: this `201`, or the
+            `404 LOCATION_NOT_FOUND` / `409 ACTIVE_REQUEST_EXISTS` it got.
           headers:
             Location:
               description: URL of the new request.
@@ -85,8 +97,8 @@ paths:
                   value: { code: IDEMPOTENCY_IN_PROGRESS, message: A call with this key is still running., request_id: 01HVXL7Q2M3N4P5R6S7T8V9W0X }
         '422':
           description: |
-            `VALIDATION_ERROR`: the body is malformed or a field is invalid
-            (FastAPI's default status for validation errors).
+            `VALIDATION_ERROR`: the body is malformed, a field is invalid, or
+            `X-Idempotency-Key` is not 16-64 characters. Not stored under the key.
             `IDEMPOTENCY_KEY_REUSED`: same key sent with a different body.
           content:
             application/json:
@@ -97,10 +109,19 @@ paths:
                 idempotencyKeyReused:
                   value: { code: IDEMPOTENCY_KEY_REUSED, message: This key was already used with a different body., request_id: 01HVXL7Q2M3N4P5R6S7T8V9W0X }
         '503':
-          description: '`LOCATIONS_UNAVAILABLE`: the Locations service could not be reached; nothing was stored.'
+          description: |
+            `LOCATIONS_UNAVAILABLE`: the Locations service could not be
+            reached; nothing was stored and the key was released, so a retry
+            with the same key can succeed later.
+            `SERVICE_UNAVAILABLE`: the database is unreachable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                locationsUnavailable:
+                  value: { code: LOCATIONS_UNAVAILABLE, message: The Locations service is unavailable. Retry with the same key., request_id: 01HVXL7Q2M3N4P5R6S7T8V9W0X }
+                serviceUnavailable:
+                  value: { code: SERVICE_UNAVAILABLE, message: The service is temporarily unavailable. Retry with backoff., request_id: 01HVXL7Q2M3N4P5R6S7T8V9W0X }
 
   /v1/api/requests/{request_id}:
     get:
@@ -123,11 +144,19 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SpfRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: '`REQUEST_NOT_FOUND`'
+          description: '`REQUEST_NOT_FOUND`: no such request in the caller''s tenant.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+              example: { code: REQUEST_NOT_FOUND, message: Request not found., request_id: 01HVXL7Q2M3N4P5R6S7T8V9W0X }
+        '422':
+          description: '`VALIDATION_ERROR`: `request_id` is not a UUID.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /healthz:
     get:
@@ -196,7 +225,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Forbidden:
-      description: '`FORBIDDEN`: the caller''s role may not create requests.'
+      description: '`FORBIDDEN`: the caller''s role is not allowed (for example `citizen`).'
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ServiceUnavailable:
+      description: '`SERVICE_UNAVAILABLE`: the database is unreachable; nothing was changed. Retry with backoff.'
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -259,6 +293,7 @@ components:
             - REQUEST_STATE_CONFLICT
             - INVALID_TRANSITION
             - LOCATIONS_UNAVAILABLE
+            - SERVICE_UNAVAILABLE
         message: { type: string }
         request_id: { type: string, description: Correlation id for logs. }
         existing_request_id:
