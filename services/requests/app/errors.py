@@ -53,3 +53,34 @@ class RequestStateConflictError(RequestServiceError):
 
     def extra(self) -> dict[str, Any]:
         return {"current": {"state": self.current_state, "version": self.current_version}}
+
+
+class ValidationError(RequestServiceError):
+    """Invalid body, path id or idempotency key (not stored under the key)."""
+
+    status_code = 422
+    code = "VALIDATION_ERROR"
+
+
+class IdempotencyKeyReusedError(RequestServiceError):
+    status_code = 422
+    code = "IDEMPOTENCY_KEY_REUSED"
+
+
+class IdempotencyInProgressError(RequestServiceError):
+    status_code = 409
+    code = "IDEMPOTENCY_IN_PROGRESS"
+
+
+class LocationsUnavailableError(RequestServiceError):
+    """Locations could not be reached; nothing was stored and the key was released."""
+
+    status_code = 503
+    code = "LOCATIONS_UNAVAILABLE"
+
+
+class ServiceUnavailableError(RequestServiceError):
+    """The database is unreachable; nothing was changed."""
+
+    status_code = 503
+    code = "SERVICE_UNAVAILABLE"
