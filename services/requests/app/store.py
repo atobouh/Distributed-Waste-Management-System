@@ -15,6 +15,8 @@ renders what this module returns or raises.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import uuid
@@ -40,6 +42,7 @@ from app.transitions import ACTIVE_STATES, RequestState
 PRIORITIES = frozenset({"LOW", "NORMAL", "HIGH"})
 NOTES_MAX = 1000
 KEY_MIN, KEY_MAX = 16, 64
+LIMIT_MIN, LIMIT_MAX, LIMIT_DEFAULT = 1, 500, 100
 ONE_ACTIVE_INDEX = "spf_requests_one_active_per_location"
 _ACTIVE_SQL_LIST = ", ".join(f"'{s.value}'" for s in sorted(ACTIVE_STATES))
 
@@ -100,6 +103,65 @@ class LocationChecker(Protocol):
     """
 
     async def exists(self, caller: Caller, location_id: uuid.UUID) -> bool: ...
+
+
+@dataclass(frozen=True)
+class ListFilter:
+    """Filters of GET /v1/api/requests. The tenant is never a filter: it is the caller's."""
+
+    states: frozenset[RequestState] = frozenset()
+    location_id: uuid.UUID | None = None
+    updated_since: datetime | None = None
+    limit: int = LIMIT_DEFAULT
+
+    def __post_init__(self) -> None:
+        if not LIMIT_MIN <= self.limit <= LIMIT_MAX:
+            raise ValidationError(f"limit must be between {LIMIT_MIN} and {LIMIT_MAX}.")
+        if self.updated_since is not None and self.updated_since.tzinfo is None:
+            raise ValidationError("updated_since must include a time zone, e.g. Z.")
+
+    @property
+    def order_column(self) -> str:
+        """created_at (longest wait first), or updated_at when following changes."""
+        return "created_at" if self.updated_since is None else "updated_at"
+
+    def fingerprint(self) -> str:
+        """Identifies the filters a cursor was issued for (limit may change between pages)."""
+        canonical = {
+            "states": sorted(s.value for s in self.states),
+            "location_id": None if self.location_id is None else str(self.location_id),
+            "updated_since": None if self.updated_since is None else _iso(self.updated_since),
+        }
+        raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def encode_cursor(filters: ListFilter, position: datetime, request_id: uuid.UUID) -> str:
+    """An opaque keyset cursor: where the last page ended, plus the filters it belongs to.
+
+    It holds only an instant and an id of the caller's own tenant, and is always
+    applied together with the tenant filter, so editing it cannot reach other tenants.
+    """
+    raw = json.dumps(
+        {"f": filters.fingerprint(), "p": _iso(position), "id": str(request_id)},
+        separators=(",", ":"),
+    )
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode_cursor(filters: ListFilter, cursor: str) -> tuple[datetime, uuid.UUID]:
+    invalid = ValidationError("cursor is malformed or was issued for other filters.")
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        data = json.loads(raw)
+        position = datetime.fromisoformat(data["p"])
+        request_id = uuid.UUID(data["id"])
+        fingerprint = data["f"]
+    except (binascii.Error, ValueError, KeyError, TypeError, UnicodeDecodeError):
+        raise invalid from None
+    if fingerprint != filters.fingerprint() or position.tzinfo is None:
+        raise invalid
+    return position, request_id
 
 
 def parse_request_id(raw: str) -> uuid.UUID:
@@ -186,6 +248,49 @@ class RequestStore:
         if row is None:
             raise RequestNotFoundError(f"Request {request_id} not found.")
         return representation(row)
+
+    async def list_requests(
+        self, caller: Caller, filters: ListFilter, cursor: str | None = None
+    ) -> dict[str, Any]:
+        """One page of the caller's tenant's requests (GET /v1/api/requests).
+
+        Keyset paging on (order column, id): a request that changes between two
+        pages may move, but it never makes another request be skipped or repeated.
+        """
+        order = filters.order_column  # a fixed column name, never client text
+        where = ["tenant_id = :tenant_id"]
+        params: dict[str, Any] = {"tenant_id": caller.tenant_id, "limit": filters.limit + 1}
+        if filters.states:
+            where.append("state = ANY(CAST(:states AS text[]))")
+            params["states"] = sorted(s.value for s in filters.states)
+        if filters.location_id is not None:
+            where.append("location_id = :location_id")
+            params["location_id"] = filters.location_id
+        if filters.updated_since is not None:
+            where.append("updated_at > :updated_since")
+            params["updated_since"] = filters.updated_since
+        if cursor is not None:
+            params["after_position"], params["after_id"] = decode_cursor(filters, cursor)
+            where.append(f"({order}, id) > (:after_position, :after_id)")
+
+        async with outage_as_503(), self._engine.connect() as conn:
+            rows = (
+                (
+                    await conn.execute(
+                        text(
+                            "SELECT * FROM requests.spf_requests"
+                            f" WHERE {' AND '.join(where)}"
+                            f" ORDER BY {order}, id LIMIT :limit"
+                        ),
+                        params,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        page, more = rows[: filters.limit], len(rows) > filters.limit
+        next_cursor = encode_cursor(filters, page[-1][order], page[-1]["id"]) if more else None
+        return {"items": [representation(r) for r in page], "next_cursor": next_cursor}
 
     # ---------------------------------------------------------------- create
 
