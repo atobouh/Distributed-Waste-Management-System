@@ -45,6 +45,7 @@ stateDiagram-v2
 | Feature | What it adds | Page |
 |---|---|---|
 | 30 | Request creation and the compare-and-set (CAS) rule every transition uses | [Request creation and CAS](reference/request-creation-cas.md) |
+| 30 (for 41) | Listing a tenant's requests, used by the SPF queue | [Request creation and CAS](reference/request-creation-cas.md#api) |
 | 31 | `assign` (provider selection) | Added by Feature 31 |
 | 33 | `start`, `collect` | Added by Feature 33 |
 | 34 | `cancel`, `reject` | Added by Feature 34 |
