@@ -25,6 +25,7 @@ EXPECTED_INDEXES = {
     "idempotency_keys_expires_at",
     "spf_request_transitions_request_id_version_key",
     "outbox_events_request_id_version_key",
+    "spf_requests_tenant_updated",  # 0002, for listing by updated_at
 }
 
 
@@ -65,7 +66,7 @@ def test_one_active_index_is_partial_on_active_states() -> None:
 
 def test_alembic_version_lives_in_the_requests_schema() -> None:
     rows = asyncio.run(_query("SELECT version_num FROM requests.alembic_version"))
-    assert rows == [("0001",)]
+    assert rows == [("0002",)]
 
 
 def test_downgrade_then_upgrade_round_trips() -> None:
