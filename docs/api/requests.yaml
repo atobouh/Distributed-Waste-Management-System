@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DWMS SPF Request Service
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Feature 30 (Request creation + CAS), Objective 3.
 
@@ -36,6 +36,85 @@ tags:
 
 paths:
   /v1/api/requests:
+    get:
+      tags: [requests]
+      operationId: listRequests
+      summary: List the requests of the caller's tenant
+      description: |
+        Returns the caller's tenant's requests that match every given filter, one
+        page at a time. Proposed by Feature 41 (SPF queue, PR #304) and owned here.
+
+        - **Tenant:** always the `tenant_id` of the verified token. Other tenants'
+          requests are never returned, counted or hinted at in a cursor.
+        - **Roles:** `field_agent`, `supervisor` and `admin`; `citizen` gets `403`.
+        - **Order:** `created_at` ascending, then `id` (longest wait first). With
+          `updated_since`, `updated_at` ascending, then `id`, so a client can follow
+          changes without missing one that happens while it pages.
+        - **Paging** is by position (keyset), not by offset: a request that changes
+          between two pages never causes another request to be skipped or repeated.
+          It may appear on a later page with its new data; keep the higher `version`.
+        - **Each item's `version`** is its `ETag`; send it as `If-Match` on a transition.
+        - **Following changes:** `updated_at` is set from the database clock when a
+          transaction starts, so a change can commit slightly after a newer-looking
+          one. Start the next `updated_since` a few seconds before the last
+          `updated_at` seen and ignore rows whose `version` you already hold.
+        - **List plus live events:** subscribe to the realtime channel first and
+          buffer its events, then load the list, then apply the buffered events,
+          ignoring any whose `version` is not higher than the row's. Subscribing
+          after loading loses the changes made in between.
+      parameters:
+        - $ref: '#/components/parameters/StateFilter'
+        - name: location_id
+          in: query
+          required: false
+          description: Only requests for this waste location.
+          schema: { type: string, format: uuid }
+        - name: updated_since
+          in: query
+          required: false
+          description: Only requests created or changed strictly after this instant. Switches the order to `updated_at`.
+          schema: { type: string, format: date-time, example: '2026-12-13T08:00:00Z' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            Opaque `next_cursor` from the previous page. It is bound to the filters it
+            was issued with: reusing it with other filters is `422`.
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page of requests.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestPage' }
+              example:
+                items:
+                  - id: 5b1f0c2e-8a4d-4c55-9d43-2f0e7d6b1a90
+                    tenant_id: district-example-01
+                    location_id: 7f3a2c1e-4b5d-4e6f-8a9b-0c1d2e3f4a5b
+                    state: REQUESTED
+                    priority: HIGH
+                    notes: null
+                    requested_by: 550e8400-e29b-41d4-a716-446655440000
+                    version: 1
+                    created_at: '2026-12-13T08:00:00Z'
+                    updated_at: '2026-12-13T08:00:00Z'
+                next_cursor: null
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: |
+            `VALIDATION_ERROR`: an unknown `state`, a malformed `location_id` or
+            `updated_since`, a `limit` out of range, or a `cursor` that is malformed or
+            was issued for other filters.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
     post:
       tags: [requests]
       operationId: createRequest
@@ -187,6 +266,17 @@ components:
         `exp`; `iss` = `dwms-auth-service`, `aud` = `dwms-microservices`.
 
   parameters:
+    StateFilter:
+      name: state
+      in: query
+      required: false
+      description: One or more states, comma-separated (`state=REQUESTED,ASSIGNED`). Default is every state.
+      style: form
+      explode: false
+      schema:
+        type: array
+        items: { $ref: '#/components/schemas/RequestState' }
+        minItems: 1
     IdempotencyKey:
       name: X-Idempotency-Key
       in: header
@@ -272,6 +362,17 @@ components:
         version: { type: integer, minimum: 1, description: Same value as the `ETag`. }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    RequestPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SpfRequest' }
+        next_cursor:
+          type: [string, 'null']
+          description: Pass as `cursor` with the same filters to get the next page; `null` on the last page.
 
     Error:
       type: object
