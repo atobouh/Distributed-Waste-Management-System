@@ -16,21 +16,24 @@ from app.errors import (
     RequestNotFoundError,
     RequestStateConflictError,
 )
-from app.transitions import RequestState
+from app.transitions import RequestState, check_transition
 
-# Run inside the same transaction as the audit-row insert (Feature 31).
-# tenant_id comes from the verified JWT, never from client input.
+# ADR-0004 "Transition (CAS)", step 5, verbatim. Run it in the same transaction
+# as the audit row and the outbox event. tenant_id comes from the verified JWT,
+# never from client input. provider_id is set by `assign` (Feature 31) and
+# reason by `reject` / `cancel` (Feature 34); NULL keeps the stored value.
 CAS_UPDATE_SQL = """
 UPDATE requests.spf_requests
    SET state       = :to_state,
        provider_id = COALESCE(:provider_id, provider_id),
+       reason      = COALESCE(:reason, reason),
        version     = version + 1,
        updated_at  = now()
  WHERE id        = :request_id
    AND tenant_id = :tenant_id
    AND state     = :from_state
    AND version   = :expected_version
-RETURNING version
+RETURNING *
 """.strip()
 
 _STRONG_ETAG = re.compile(r'^"([1-9][0-9]{0,9})"$')
@@ -80,3 +83,25 @@ def cas_miss_error(
         current_state=current.state.value,
         current_version=current.version,
     )
+
+
+def precheck(
+    request_id: str,
+    current: CurrentRow | None,
+    expected_version: int,
+    to_state: RequestState,
+) -> RequestState:
+    """ADR-0004 "Transition (CAS)", steps 3 and 4, in the order the ADR fixes.
+
+    `current` is the row read within the caller's tenant. The version is compared
+    BEFORE the action is judged, so a stale client learns that the request
+    changed (409 REQUEST_STATE_CONFLICT with `current`) rather than only that its
+    action is no longer valid. Returns the state to use as `:from_state`.
+
+    This read only makes errors precise; the guarantee is still the WHERE clause
+    of CAS_UPDATE_SQL, which a concurrent writer can still make miss.
+    """
+    if current is None or current.version != expected_version:
+        raise cas_miss_error(request_id, current)
+    check_transition(current.state, to_state)  # 409 INVALID_TRANSITION
+    return current.state
