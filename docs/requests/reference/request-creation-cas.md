@@ -58,6 +58,172 @@ Module `services/requests/app/store.py` wraps them for the database. `RequestSto
 
 Module `services/requests/app/transitions.py` holds `RequestState`, `ACTIVE_STATES`, `TERMINAL_STATES` and the `ALLOWED_TRANSITIONS` table.
 
+## How it works
+
+### Code structure
+
+The service code lives in `services/requests/app/`. `RequestStore` is the only part that touches the database; the HTTP layer (next) will verify the token, build a `Caller` and call it.
+
+```mermaid
+classDiagram
+    direction LR
+    class RequestStore {
+        +get(caller, request_id) dict
+        +list_requests(caller, filters, cursor) dict
+        +create(caller, new, idempotency_key) Outcome
+        +transition(caller, request_id, expected_version, to_state) dict
+    }
+    class Caller {
+        +str tenant_id
+        +str sub
+        +str correlation_id
+    }
+    class NewRequest {
+        +UUID location_id
+        +str priority
+        +str notes
+        +request_hash() str
+    }
+    class ListFilter {
+        +frozenset states
+        +UUID location_id
+        +datetime updated_since
+        +int limit
+        +fingerprint() str
+    }
+    class Outcome {
+        +int status
+        +dict body
+        +dict headers
+        +bool replayed
+    }
+    class LocationChecker {
+        <<interface>>
+        +exists(caller, location_id) bool
+    }
+    class cas {
+        <<module>>
+        +parse_if_match(header) int
+        +precheck(request_id, current, expected_version, to_state) RequestState
+        +cas_miss_error(request_id, current) RequestServiceError
+        +format_etag(version) str
+    }
+    class transitions {
+        <<module>>
+        +check_transition(from_state, to_state) None
+        +is_allowed(from_state, to_state) bool
+    }
+    class CurrentRow {
+        +RequestState state
+        +int version
+    }
+    class RequestState {
+        <<enumeration>>
+        REQUESTED
+        ASSIGNED
+        IN_PROGRESS
+        COLLECTED
+        REJECTED
+        CANCELLED
+    }
+    RequestStore ..> Caller : who acts
+    RequestStore ..> NewRequest : create body
+    RequestStore ..> ListFilter : list filters
+    RequestStore ..> Outcome : create returns
+    RequestStore --> LocationChecker : asks before creating
+    RequestStore ..> cas : every transition
+    cas ..> transitions : lifecycle table
+    cas ..> CurrentRow : row read in the tenant
+    CurrentRow --> RequestState
+```
+
+Every error carries its HTTP status and its code, so the HTTP layer renders any of them the same way:
+
+```mermaid
+classDiagram
+    direction TB
+    class RequestServiceError {
+        +int status_code
+        +str code
+        +str message
+        +extra() dict
+    }
+    RequestServiceError <|-- ValidationError
+    RequestServiceError <|-- InvalidIfMatchError
+    RequestServiceError <|-- IdempotencyKeyReusedError
+    RequestServiceError <|-- RequestNotFoundError
+    RequestServiceError <|-- IdempotencyInProgressError
+    RequestServiceError <|-- InvalidTransitionError
+    RequestServiceError <|-- RequestStateConflictError
+    RequestServiceError <|-- PreconditionRequiredError
+    RequestServiceError <|-- LocationsUnavailableError
+    RequestServiceError <|-- ServiceUnavailableError
+    class ValidationError { 422 VALIDATION_ERROR }
+    class InvalidIfMatchError { 422 VALIDATION_ERROR }
+    class IdempotencyKeyReusedError { 422 IDEMPOTENCY_KEY_REUSED }
+    class RequestNotFoundError { 404 REQUEST_NOT_FOUND }
+    class IdempotencyInProgressError { 409 IDEMPOTENCY_IN_PROGRESS }
+    class InvalidTransitionError { 409 INVALID_TRANSITION }
+    class RequestStateConflictError { 409 REQUEST_STATE_CONFLICT }
+    class PreconditionRequiredError { 428 PRECONDITION_REQUIRED }
+    class LocationsUnavailableError { 503 LOCATIONS_UNAVAILABLE }
+    class ServiceUnavailableError { 503 SERVICE_UNAVAILABLE }
+```
+
+`LOCATION_NOT_FOUND` (404) and `ACTIVE_REQUEST_EXISTS` (409) are not errors in the code: they are `Outcome`s, because they are stored under the idempotency key and replayed like a `201`.
+
+A unit test (`tests/test_docs_diagrams.py`) reads both diagrams and fails if a class, method, field, enum value, parent class, status or code drawn here does not exist in the code, so the diagrams cannot silently go out of date.
+
+### Create flow
+
+Every path from a create call to its answer. Dashed boxes are done by the HTTP layer (next); the rest is `RequestStore.create`.
+
+```mermaid
+flowchart TD
+    IN(["POST /v1/api/requests"]) --> AUTH{"Token valid and<br/>role allowed?"}
+    AUTH -- "no token / bad token" --> E401["401 UNAUTHORIZED"]
+    AUTH -- "citizen" --> E403["403 FORBIDDEN"]
+    AUTH -- yes --> VAL{"Body and key<br/>well formed?"}
+    VAL -- no --> E422["422 VALIDATION_ERROR<br/>(nothing stored)"]
+    VAL -- yes --> HASKEY{"X-Idempotency-Key<br/>sent?"}
+    HASKEY -- no --> LOC
+    HASKEY -- yes --> KEY{"Reserve the key"}
+    KEY -- "new, or a crashed<br/>attempt taken over" --> LOC
+    KEY -- "done before,<br/>same body" --> REPLAY["Replay the stored<br/>201 / 404 / 409"]
+    KEY -- "used with<br/>another body" --> E422K["422 IDEMPOTENCY_KEY_REUSED"]
+    KEY -- "still running" --> E409K["409 IDEMPOTENCY_IN_PROGRESS"]
+    LOC{"Ask Locations:<br/>does it exist?"}
+    LOC -- "unreachable" --> REL["Release the key"] --> E503L["503 LOCATIONS_UNAVAILABLE"]
+    LOC -- no --> E404["404 LOCATION_NOT_FOUND<br/>(stored under the key)"]
+    LOC -- yes --> TX["One transaction:<br/>request + audit row + outbox event<br/>+ stored response"]
+    TX -- committed --> C201["201 Created<br/>Location, ETag 1"]
+    TX -- "unique index: the site<br/>already has an active request" --> E409A["409 ACTIVE_REQUEST_EXISTS<br/>(stored under the key)"]
+
+    classDef http stroke-dasharray: 5 5
+    class AUTH,E401,E403 http
+```
+
+If the database is unreachable at any step, the answer is `503 SERVICE_UNAVAILABLE` and nothing is changed.
+
+### Transition flow
+
+What `RequestStore.transition` does for Features 31, 33 and 34. The first read only makes the error precise; the decision is the `WHERE` clause of the update.
+
+```mermaid
+flowchart TD
+    IN(["POST /v1/api/requests/{id}/{action}"]) --> IFM{"If-Match"}
+    IFM -- missing --> E428["428 PRECONDITION_REQUIRED"]
+    IFM -- "W/1, *, a list" --> E422["422 VALIDATION_ERROR"]
+    IFM -- "one strong tag" --> READ{"Read state and version<br/>in the caller's tenant"}
+    READ -- "not found" --> E404["404 REQUEST_NOT_FOUND"]
+    READ -- "version differs" --> E409S["409 REQUEST_STATE_CONFLICT<br/>with current state and version"]
+    READ -- "version matches" --> RULE{"Action allowed<br/>from this state?"}
+    RULE -- no --> E409T["409 INVALID_TRANSITION"]
+    RULE -- yes --> CAS["One transaction:<br/>UPDATE ... WHERE id, tenant,<br/>state and version still match"]
+    CAS -- "1 row" --> REC["Audit row + outbox event<br/>for the new version"] --> OK["200, ETag new version"]
+    CAS -- "0 rows: someone<br/>else won meanwhile" --> REREAD["Re-read"] --> E409S
+```
+
 ## Data model
 
 Schema `requests`, owned by this service only. `location_id` and `requested_by` refer to data owned by other services and have no foreign keys. The full DDL is in ADR-0004. Feature 30 writes:
