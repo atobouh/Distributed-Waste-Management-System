@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DWMS SPF Request Service
-  version: 0.3.0
+  version: 0.3.1
   description: |
     Feature 30 (Request creation + CAS), Objective 3.
 
@@ -13,6 +13,7 @@ info:
 
     Roles (the `role` claim): `field_agent`, `supervisor` and `admin` may
     create and read requests in their own tenant; `citizen` may not (403).
+    Role names follow the class decision on issue #197.
 
     Every authenticated endpoint can also return `401 UNAUTHORIZED`,
     `403 FORBIDDEN` and `503 SERVICE_UNAVAILABLE` (database unreachable;
@@ -190,7 +191,8 @@ paths:
         '503':
           description: |
             `LOCATIONS_UNAVAILABLE`: the Locations service could not be
-            reached; nothing was stored and the key was released, so a retry
+            reached, timed out, failed (`5xx`) or refused this service's call
+            (`401` / `403`); nothing was stored and the key was released, so a retry
             with the same key can succeed later.
             `SERVICE_UNAVAILABLE`: the database is unreachable.
           content:
@@ -339,7 +341,10 @@ components:
         location_id:
           type: string
           format: uuid
-          description: Waste location id from the Locations service.
+          description: |
+            Waste location id: the `report_id` in the Locations service. It is
+            checked with `GET /reports/{report_id}` (path configurable through
+            `LOCATIONS_LOOKUP_PATH`) using the caller's token.
         priority:
           type: string
           enum: [LOW, NORMAL, HIGH]
