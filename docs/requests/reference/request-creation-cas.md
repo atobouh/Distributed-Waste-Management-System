@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Feature 30 lets an operator (`field_agent`, `supervisor` or `admin`) request the SPF for a waste location, safely under retries and concurrent clicks. It also provides the compare-and-set (CAS) rule and the `ETag` / `If-Match` contract that every later state transition (Features 31, 33 and 34) reuses. The reasoning is in the [design notes](../design-notes.md).
+Feature 30 lets an operator (`field_agent`, `supervisor` or `admin`) request the SPF for a waste location, safely under retries and concurrent clicks. Role names follow the class decision on [issue #197](https://github.com/sas-bergson/Distributed-Waste-Management-System/issues/197); if it renames them, this list and the API change with it. It also provides the compare-and-set (CAS) rule and the `ETag` / `If-Match` contract that every later state transition (Features 31, 33 and 34) reuses. The reasoning is in the [design notes](../design-notes.md).
 
 ## Where it fits
 
@@ -12,7 +12,7 @@ Feature 30 lets an operator (`field_agent`, `supervisor` or `admin`) request the
 flowchart LR
     Client["Dashboard / field-agent app"] -->|Bearer JWT| Gateway
     Gateway --> RQ["requests :8003"]
-    RQ -->|"GET /v1/api/locations/{id}"| LOC["locations"]
+    RQ -->|"GET /reports/{report_id}"| LOC["locations"]
     RQ -.->|JWKS| AUTH["auth"]
     RQ --> DB[("PostgreSQL, schema requests")]
     DB -->|outbox relay| Redis[("Redis: dwms.requests.events")]
@@ -21,10 +21,25 @@ flowchart LR
 | Talks to | Direction | Why |
 |---|---|---|
 | API Gateway | inbound | All client traffic; the gateway also rate-limits (`429`) |
-| `locations` | outbound, HTTP | Checks that the location exists in the caller's tenant. Never reads its database. |
+| `locations` | outbound, HTTP | Checks that the location exists in the caller's tenant. Never reads its database. See [Location check](#location-check). |
 | `auth` | outbound, cached | Fetches the JWKS to verify tokens (ADR-0001) |
 | PostgreSQL | outbound | Owns the `requests` schema; no other service reads it |
 | Redis | outbound, via the outbox | Publishes `request.created` and `request.state_changed` to `realtime` and `notifications` |
+
+### Location check
+
+Before storing a request, the service asks Locations whether the location exists. The contract was confirmed by the Locations owner in the review of PR #178:
+
+- **Call:** `GET {LOCATIONS_SERVICE_URL}{LOCATIONS_LOOKUP_PATH}`, with `{report_id}` replaced by the request's `location_id`. The default path is `/reports/{report_id}`. The path is a setting, not code, because the class has not yet fixed the API prefix ([issue #293](https://github.com/sas-bergson/Distributed-Waste-Management-System/issues/293)); when it does, only the setting changes.
+- **Token:** the caller's Bearer token is forwarded unchanged, so Locations applies the same tenant (district) rule as this service.
+- **Answers and what they become:**
+
+| Locations answers | Requests answers | Why |
+|---|---|---|
+| `200` | continues with the create | The location exists in the caller's tenant |
+| `404` (also for a location in another district) | `404 LOCATION_NOT_FOUND`, stored under the idempotency key | The answer is final, so a retry replays it |
+| `401` / `403` | `503 LOCATIONS_UNAVAILABLE`, key released | The token already passed this service's own check, so a refusal there is a problem between the services, not the caller's fault |
+| `5xx`, timeout or no connection | `503 LOCATIONS_UNAVAILABLE`, key released | Nothing is stored; the same key works later |
 
 ## API
 
@@ -98,6 +113,7 @@ The current slice is a library with no settings. The service will read the follo
 |---|---|---|---|
 | `REQUESTS_DATABASE_URL` | yes | none | PostgreSQL connection, e.g. `postgresql+asyncpg://dwms:<PASSWORD>@postgres:5432/dwms` |
 | `LOCATIONS_SERVICE_URL` | yes | none | Locations API, e.g. `http://locations:8001` |
+| `LOCATIONS_LOOKUP_PATH` | no | `/reports/{report_id}` | Path of the location check; `{report_id}` is replaced by `location_id`. Changes with the prefix decided in issue #293 |
 | `LOCATIONS_TIMEOUT_SECONDS` | no | `2` | Location check timeout; beyond it the create answers `503` |
 | `AUTH_JWKS_URL` | yes | none | Token verification keys, e.g. `http://gateway:8080/.well-known/jwks.json` |
 | `AUTH_PUBLIC_KEY` | no | none | PEM fallback for development and tests only |
