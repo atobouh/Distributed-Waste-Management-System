@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Feature 30 lets an operator (`field_agent`, `supervisor` or `admin`) request the SPF for a waste location, safely under retries and concurrent clicks. Role names follow the class decision on [issue #197](https://github.com/sas-bergson/Distributed-Waste-Management-System/issues/197); if it renames them, this list and the API change with it. It also provides the compare-and-set (CAS) rule and the `ETag` / `If-Match` contract that every later state transition (Features 31, 33 and 34) reuses. The reasoning is in the [design notes](../design-notes.md).
+Feature 30 lets an operator (`field_agent`, `supervisor` or `admin`) request the SPF for a waste location, safely under retries and concurrent clicks. Role names follow the class decision on [issue #197](https://github.com/sas-bergson/Distributed-Waste-Management-System/issues/197); if it renames them, this list and the API change with it. It also provides the compare-and-set (CAS) rule and the `ETag` / `If-Match` contract that every later state transition (Features 31, 33 and 34) reuses. The reasoning is in the [design notes](../design-notes.md). Terms such as CAS, idempotency key, ADR and tenant are explained in the [glossary](../glossary.md).
 
 ## Where it fits
 

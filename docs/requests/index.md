@@ -50,4 +50,6 @@ stateDiagram-v2
 | 33 | `start`, `collect` | Added by Feature 33 |
 | 34 | `cancel`, `reject` | Added by Feature 34 |
 
+New to the terms (CAS, idempotency key, ADR, tenant, outbox)? Read the [glossary](glossary.md) first.
+
 Start with the [design notes](design-notes.md) for *why* the service works this way, and with the [Feature 30 reference](reference/request-creation-cas.md) for *what* it exposes.
